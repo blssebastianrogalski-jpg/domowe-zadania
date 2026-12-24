@@ -12,6 +12,9 @@
 //  - a parent's call (zawołaj dziecko, migration 012): the database calls this function with {"call": id} right after
 //    the parent taps the tile, and again when the child answers ("Idę!" / "Za 5 minut"): then only that call is
 //    handled. The child gets "📣 Tata cię woła", the parent who called gets the answer.
+// A parent can mute a whole group (migration 015): school cards from the dziennik or home chores, for the family,
+// optionally until a date. Muted tasks stay as they are; only their reminders, repeats, summaries and "done" news
+// are not sent. A child's help request, alarms, messages and calls are never muted.
 // Members using the Android app (migration 011) get the same notifications through dz_native_inbox instead of
 // Web Push: the app waits for them (dz-czekaj) and shows them itself, which Xiaomi phones do not block like Chrome.
 // Alarms are not put in the inbox, the app rings them itself. While the app keeps talking to the server
@@ -24,7 +27,7 @@ const supabase = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPAB
 
 type Task = {
   id: string; family_id: string; member_id: string; title: string; due: string | null; remind_at: string | null;
-  repeat: string; status: string; status_day: string | null; snooze_until: string | null; due_date: string | null; days: number[] | null;
+  repeat: string; source: string | null; status: string; status_day: string | null; snooze_until: string | null; due_date: string | null; days: number[] | null;
   snooze_notified_at: string | null; remind_notified_day: string | null; help_notified_at: string | null; done_notified_day: string | null;
 };
 
@@ -77,7 +80,7 @@ Deno.serve(async (req) => {
     if (typeof b?.call === "string") callId = b.call;
   } catch { /* cron sends {} */ }
 
-  const { data: families } = await supabase.from("dz_families").select("id,tz");
+  const { data: families } = await supabase.from("dz_families").select("*");
   const { data: tasks } = only || callId ? { data: [] } : await supabase.from("dz_tasks").select("*");
   const { data: devices } = await supabase.from("dz_devices").select("user_id,family_id,member_id");
   const { data: members } = await supabase.from("dz_members").select("*");
@@ -91,6 +94,13 @@ Deno.serve(async (req) => {
   const nativeOn = new Set((links ?? []).map((l) => l.member_id));
   const nativeFresh = new Set((links ?? []).filter((l) => l.last_seen_at && Date.parse(l.last_seen_at) >= freshFrom).map((l) => l.member_id));
   const tzOf = new Map((families ?? []).map((f) => [f.id, f.tz]));
+  const famOf = new Map((families ?? []).map((f) => [f.id, f]));
+  // Muted group on the family's local day; before migration 015 the columns are missing and nothing is muted
+  const muted = (t: Task, day: string) => {
+    const f: any = famOf.get(t.family_id), school = t.source === "eduvulcan";
+    const on = school ? f?.mute_school : f?.mute_home, until: string | null = school ? f?.mute_school_until : f?.mute_home_until;
+    return !!on && (!until || day <= until);
+  };
   const memberOf = new Map((members ?? []).map((m) => [m.id, m]));
 
   // Web Push subscriptions of the matching members' devices, plus {native: member} for members with the Android app.
@@ -166,22 +176,24 @@ Deno.serve(async (req) => {
     const { day, hm, dow } = localNow(tzOf.get(t.family_id) ?? "Europe/Warsaw");
     const st = effectiveStatus(t, day);
     const forMember = () => subsFor((d) => d.member_id === t.member_id, t.family_id);
+    const quiet = muted(t, day);
 
     if (st === "snoozed" && t.snooze_until && Date.parse(t.snooze_until) <= now &&
         (!t.snooze_notified_at || Date.parse(t.snooze_notified_at) < Date.parse(t.snooze_until))) {
-      await push(forMember(), { title: "Wracamy do zadania", body: t.title + (t.due ? ` · termin przed ${t.due.slice(0, 5)}` : ""), task: t.id, kind: "snooze" });
+      if (!quiet) await push(forMember(), { title: "Wracamy do zadania", body: t.title + (t.due ? ` · termin przed ${t.due.slice(0, 5)}` : ""), task: t.id, kind: "snooze" });
       await supabase.from("dz_tasks").update({ snooze_notified_at: new Date().toISOString() }).eq("id", t.id);
     } else if (st === "snoozed" && t.snooze_until && t.snooze_notified_at && Date.parse(t.snooze_notified_at) >= Date.parse(t.snooze_until)) {
       // The snooze came back and the child did nothing yet: keep reminding until done or snoozed again
       const n = repeatNo(Math.floor((now - Date.parse(t.snooze_until)) / 60000), hm);
-      if (n) await push(forMember(), { title: "⏰ Nadal czeka: " + t.title, body: dueText(t) + "Zrób teraz albo odłóż jeszcze raz, bez kary.", task: t.id, kind: "snooze", repeat: n, loud: loud(n) });
+      if (n && !quiet) await push(forMember(), { title: "⏰ Nadal czeka: " + t.title, body: dueText(t) + "Zrób teraz albo odłóż jeszcze raz, bez kary.", task: t.id, kind: "snooze", repeat: n, loud: loud(n) });
     }
 
-    if (t.remind_at && st === "todo" && !offDay(t, dow) && t.remind_notified_day !== day && t.remind_at.slice(0, 5) <= hm &&
+    // Muted: no first reminder and no repeats; it is not marked as sent, so it comes once the group is on again
+    if (!quiet && t.remind_at && st === "todo" && !offDay(t, dow) && t.remind_notified_day !== day && t.remind_at.slice(0, 5) <= hm &&
         (t.repeat === "daily" || !t.status_day || t.status_day <= day)) {
       await push(forMember(), { title: "Czas na: " + t.title, body: t.due ? `Termin przed ${t.due.slice(0, 5)}. Możesz odłożyć.` : "Możesz zrobić teraz albo odłożyć.", task: t.id, kind: "remind" });
       await supabase.from("dz_tasks").update({ remind_notified_day: day }).eq("id", t.id);
-    } else if (t.remind_at && st === "todo" && !offDay(t, dow) && t.remind_notified_day === day) {
+    } else if (!quiet && t.remind_at && st === "todo" && !offDay(t, dow) && t.remind_notified_day === day) {
       // First reminder went out today and the task is still waiting: repeat it every few minutes
       const n = repeatNo(toMin(hm) - toMin(t.remind_at), hm);
       if (n) await push(forMember(), { title: "⏰ Nadal czeka: " + t.title, body: dueText(t) + "Zrób teraz albo odłóż na później, bez kary.", task: t.id, kind: "remind", repeat: n, loud: loud(n) });
@@ -198,7 +210,8 @@ Deno.serve(async (req) => {
     if (t.status === "done" && t.status_day && t.done_notified_day !== t.status_day && memberOf.get(t.member_id)?.role === "child") {
       const parents = subsFor((d) => d.member_id !== null && memberOf.get(d.member_id!)?.role === "parent", t.family_id);
       const who = memberOf.get(t.member_id)?.name ?? "Dziecko";
-      await push(parents, { title: `✅ ${who}: zrobione`, body: t.title, task: t.id, kind: "help" });
+      // Muted: marked as told, so the parents do not get a pile of old news when the group is on again
+      if (!quiet) await push(parents, { title: `✅ ${who}: zrobione`, body: t.title, task: t.id, kind: "help" });
       await supabase.from("dz_tasks").update({ done_notified_day: t.status_day }).eq("id", t.id);
     }
   }
@@ -208,7 +221,7 @@ Deno.serve(async (req) => {
     const { day, hm, dow } = localNow(tzOf.get(m.family_id) ?? "Europe/Warsaw");
     if (!nudgeAt.includes(hm)) continue;
     const tomorrow = nextDay(day);
-    const mine = ((tasks ?? []) as Task[]).filter((t) => t.member_id === m.id);
+    const mine = ((tasks ?? []) as Task[]).filter((t) => t.member_id === m.id && !muted(t, day));
     // Today: not done and not snoozed into the future (snoozing stays without penalty); school cards count
     // only for the day before their date, a card dated today was due at school already
     const today = mine.filter((t) => {

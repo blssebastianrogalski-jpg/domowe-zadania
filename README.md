@@ -53,6 +53,12 @@ Push działa na iOS 16.4+ tylko po dodaniu aplikacji do ekranu początkowego (Sa
 - Podgląd w aplikacji (z odpowiedziami do odsłonięcia) i dwa PDF-y: arkusz ucznia i klucz odpowiedzi z wyjaśnieniami. PDF robi w przeglądarce pdfmake (czcionka Roboto z polskimi znakami), ładowany z jsDelivr dopiero po stuknięciu. W aplikacji na Androida PDF trafia do Pobranych i otwiera się w przeglądarce PDF (most `DZAndroid.savePdf`, nowa wersja APK).
 - Ostatni sprawdzian zostaje na tym telefonie do usunięcia. Bez migracji SQL.
 
+## Wyciszenie grup powiadomień
+- Rodzic w widoku „Dla rodzica” → „🔕 Wyciszenie powiadomień” ma dwa suwaki: zadania szkolne (karty z dziennika, `source = 'eduvulcan'`) i zadania domowe (wszystko inne). Opcjonalnie data „do dnia”: po niej grupa włącza się sama.
+- Ustawienie jest wspólne dla rodziny (kolumny `mute_*` w `dz_families`, funkcja `dz_set_mute`, tylko rodzic). Nic nie jest kasowane: zadania zostają widoczne, a `dz-reminders` nie wysyła z wyciszonej grupy przypomnień, powtórek, przypomnień po odłożeniu, podsumowań ani wiadomości „zrobione” do rodziców. Prośba o pomoc, budziki, komunikaty i wołanie działają zawsze. Działa tak samo dla Web Push i aplikacji na Androida, bo filtruje serwer.
+- Dziecko widzi u siebie informację, że rodzic wyciszył grupę, a przy sekcji jest 🔕.
+- Migracja: `supabase/migrations/015_dz_wyciszenie_grup.sql`, potem ponowne wdrożenie `dz-reminders`.
+
 ## Aplikacja na Androida
 
 Folder `android/`: cała aplikacja w WebView z natywnymi powiadomieniami (bez Chrome i Web Push, przez skrzynkę

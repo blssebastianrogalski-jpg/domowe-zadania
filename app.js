@@ -163,6 +163,20 @@ function renderPick() {
 // ---------- collapsible sections: school (from the dziennik) and home chores ----------
 // A closed section shows "! N" when something in it is still to do (snoozed counts too, without any penalty).
 const isSchool = (t) => t.source === "eduvulcan";
+// Muted notification group (migration 015), for the whole family: {until} while muted today, else null
+const GROUPS = { school: "📚 Zadania szkolne", home: "🏠 Zadania domowe" };
+const muteOf = (g) => {
+  const f = S.family || {}, on = g === "school" ? f.mute_school : f.mute_home, until = g === "school" ? f.mute_school_until : f.mute_home_until;
+  return on && (!until || today() <= until) ? { until: until || null } : null;
+};
+const muteText = (m) => {
+  if (!m.until) return "do odwołania";
+  if (m.until === today()) return "do końca dnia";
+  if (m.until === addDays(today(), 1)) return "do jutra włącznie";
+  const d = new Date(m.until + "T12:00:00");
+  return "do " + d.getDate() + "." + pad(d.getMonth() + 1) + " włącznie";
+};
+const sectTitle = (g) => GROUPS[g] + (muteOf(g) ? " 🔕" : "");
 const openSects = (() => { try { return JSON.parse(localStorage.getItem("dz-sections") || "{}"); } catch { return {}; } })();
 const saveSect = (key, open) => { openSects[key] = open; try { localStorage.setItem("dz-sections", JSON.stringify(openSects)); } catch {} };
 // Fixed parent panels (Nowe zadanie, Budziki, Domownicy) fold the same way and remember their state
@@ -208,6 +222,10 @@ function renderMoje() {
     if (!hint.hidden) { hint.replaceChildren("Przypomnienia na zablokowanym telefonie są wyłączone. ", el("a", { href: "#ustawienia" }, "Włącz w ustawieniach")); }
   }
 
+  const mutedNow = Object.keys(GROUPS).map((g) => [g, muteOf(g)]).filter(([, m]) => m);
+  $("mute-hint").hidden = !mutedNow.length;
+  $("mute-hint").textContent = mutedNow.map(([g, m]) => "🔕 Rodzic wyciszył przypomnienia: " + GROUPS[g].slice(3).toLowerCase() + ", " + muteText(m) + ".").join(" ");
+
   renderMyCalls();
   const fw = $("focus-wrap"); fw.replaceChildren();
   if (!active.length) fw.append(el("div", { class: "panel" }, el("h2", {}, later.length ? "Na teraz nic. Odłożone zadania wrócą same." : "Na dziś wszystko zrobione."), el("p", { class: "muted" }, later.length ? "Zobacz listę „Odłożone” poniżej." : "Dobra robota.")));
@@ -226,8 +244,8 @@ function renderMoje() {
   };
   const bySort = (a, b) => (st(a) === "done") - (st(b) === "done") || sortKey(a).localeCompare(sortKey(b));
   $("my-sections").replaceChildren(
-    section("moje-szkola", "📚 Zadania szkolne", mine.filter(isSchool).sort(bySort), myRow, "Brak zadań szkolnych."),
-    section("moje-dom", "🏠 Zadania domowe", mine.filter((t) => !isSchool(t)).sort(bySort), myRow, "Brak obowiązków domowych."));
+    section("moje-szkola", sectTitle("school"), mine.filter(isSchool).sort(bySort), myRow, "Brak zadań szkolnych."),
+    section("moje-dom", sectTitle("home"), mine.filter((t) => !isSchool(t)).sort(bySort), myRow, "Brak obowiązków domowych."));
   document.title = due.length ? "⏰ " + due[0].title : "Domowe Zadania";
   // Number on the home-screen icon: what is still left for today
   try { if (active.length) navigator.setAppBadge?.(active.length); else navigator.clearAppBadge?.(); } catch {}
@@ -406,8 +424,8 @@ function renderRodzic() {
     };
     const school = ts.filter(isSchool), home = ts.filter((t) => !isSchool(t));
     const box = el("div", { class: "sects" });
-    if (m.role === "child" || school.length) box.append(section("r-" + m.id + "-szkola", "📚 Zadania szkolne", school, row, "Brak zadań szkolnych."));
-    if (m.role === "child" || home.length) box.append(section("r-" + m.id + "-dom", "🏠 Zadania domowe", home, row, "Brak obowiązków domowych."));
+    if (m.role === "child" || school.length) box.append(section("r-" + m.id + "-szkola", sectTitle("school"), school, row, "Brak zadań szkolnych."));
+    if (m.role === "child" || home.length) box.append(section("r-" + m.id + "-dom", sectTitle("home"), home, row, "Brak obowiązków domowych."));
     board.append(el("h3", { style: "margin-top:8px" }, m.name), box);
   }
   if (!board.children.length) board.append(el("p", { class: "empty" }, "Dodaj domowników na dole strony, potem pierwsze zadanie."));
@@ -429,7 +447,38 @@ function renderRodzic() {
   renderAlarms();
   renderSchool();
   renderSound();
+  renderMute();
   renderTestForm();
+}
+
+// ---------- wyciszenie grup powiadomień (migration 015): one switch per group, for the whole family ----------
+function renderMute() {
+  const ul = $("mute-groups"); ul.replaceChildren();
+  for (const g of Object.keys(GROUPS)) {
+    const m = muteOf(g);
+    const sw = el("input", { type: "checkbox", role: "switch", class: "tgl", "aria-label": "Powiadomienia: " + GROUPS[g] });
+    sw.checked = !m;
+    const until = el("input", { type: "date", min: today(), "aria-label": "Wycisz do dnia (włącznie)" });
+    if (m?.until) until.value = m.until;
+    const state = el("span", { class: "muted small" }, m ? "🔕 wyciszone " + muteText(m) : "🔔 włączone");
+    const save = async (mute) => {
+      sw.disabled = until.disabled = true;
+      const { error } = await sb.rpc("dz_set_mute", { p_group: g, p_mute: mute, p_until: mute ? until.value || null : null });
+      if (error) {
+        sw.disabled = until.disabled = false; sw.checked = !m;
+        toast(/dz_set_mute/.test(errMsg(error)) ? "Ta funkcja nie jest jeszcze włączona na serwerze." : errMsg(error));
+        return;
+      }
+      toast(mute ? GROUPS[g].slice(3) + ": przypomnienia wyciszone." : GROUPS[g].slice(3) + ": przypomnienia znów włączone.");
+      await loadAll(); render();
+    };
+    sw.addEventListener("change", () => save(!sw.checked));
+    // Changing the date of a muted group saves it at once; for a group that is on, it is used when switching off
+    until.addEventListener("change", () => { if (muteOf(g)) save(true); });
+    ul.append(el("li", { class: "row mute-row" },
+      el("label", { class: "t mute-lbl" }, sw, el("div", {}, el("div", {}, GROUPS[g]), state)),
+      el("label", { class: "muted small mute-until" }, "do dnia (puste = do odwołania)", until)));
+  }
 }
 
 // ---------- dźwięk powiadomień dziecka (migration 014): the parent picks it, the Android app plays it itself ----------
