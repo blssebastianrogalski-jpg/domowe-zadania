@@ -65,6 +65,7 @@ try { const k = localStorage.getItem("dz-skin"); if (k && k !== "morski") { docu
   <!-- EXECUTOR -->
   <section id="view-moje" hidden>
     <div id="notif-hint" class="note" hidden></div>
+    <div id="mute-hint" class="note" hidden></div>
     <div id="my-calls"></div>
     <div id="focus-wrap"></div>
     <div id="my-sections" class="sects"></div>
@@ -108,6 +109,11 @@ try { const k = localStorage.getItem("dz-skin"); if (k && k !== "morski") { docu
       <h2>Zadania rodziny dziś</h2>
       <p class="muted small">Widzisz: do zrobienia, w trakcie, potrzebuje pomocy, zrobione. Nie dostajesz informacji o każdym odłożeniu.</p>
       <div id="board"></div>
+    </div>
+    <div class="panel" id="mute-panel">
+      <h2>🔕 Wyciszenie powiadomień</h2>
+      <p class="muted small">Np. na święta albo ferie. Dotyczy wszystkich dzieci i obu rodziców. Zadania zostają na liście, nic się nie kasuje, nie przychodzą tylko przypomnienia, podsumowania i „zrobione” z tej grupy. Prośba o pomoc, budziki, komunikaty i wołanie działają dalej.</p>
+      <ul id="mute-groups" class="rows"></ul>
     </div>
     <details class="panel sect sect-top" id="sect-add" data-sect="r-nowe">
     <summary><span class="sect-title">➕ Nowe zadanie</span></summary>

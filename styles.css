@@ -224,3 +224,11 @@ html.ringing,html.ringing body{overflow:hidden}
 .test-q > li > p{margin:0}
 .test-opts{margin:4px 0 0;padding-left:22px}
 .test-a{margin:4px 0 0;font-weight:600;color:var(--done,var(--ink))}
+/* Wyciszenie grup powiadomień: a switch per group (checked = notifications on) */
+.mute-lbl{display:flex;flex-direction:row;align-items:center;justify-content:flex-start;text-align:left;gap:12px;cursor:pointer;flex:1 1 220px;margin:0;font-size:1rem;color:var(--ink)}
+.mute-until{display:flex;flex-direction:column;gap:4px}
+input.tgl{appearance:none;-webkit-appearance:none;flex:none;width:48px;height:28px;margin:0;border-radius:999px;background:var(--line);position:relative;cursor:pointer;transition:background .15s}
+input.tgl::after{content:"";position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:var(--surface);box-shadow:0 1px 3px rgba(0,0,0,.3);transition:left .15s}
+input.tgl:checked{background:var(--accent)}
+input.tgl:checked::after{left:23px}
+input.tgl:disabled{opacity:.5}
