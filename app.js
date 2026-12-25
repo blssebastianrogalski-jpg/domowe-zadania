@@ -85,6 +85,9 @@ async function loadAll() {
   // Phone state of each member's Android app (migration 014); before it, or for a child, nothing
   S.phones = [];
   if (S.isParent) { const { data } = await sb.rpc("dz_phone_status"); S.phones = Array.isArray(data) ? data : []; }
+  // State of the Anthropic key, checked by the server once a day (migration 016); before it, or for a child, nothing
+  S.aiKey = null;
+  if (S.isParent) { const { data } = await sb.rpc("dz_ai_key_status"); S.aiKey = data || null; }
 }
 
 let channel = null;
@@ -396,7 +399,27 @@ function renderWeek() {
 }
 
 // ---------- parent ----------
+// Red bar while the server finds the Anthropic key rejected; it goes away by itself after the next check
+function renderAiKeyAlert() {
+  const box = $("ai-key-alert");
+  if (!box) return;
+  const k = S.aiKey;
+  box.hidden = !(k && k.status === "bad");
+  if (box.hidden) return;
+  const since = k.bad_since ? new Date(k.bad_since).toLocaleString("pl-PL", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }) : "";
+  box.replaceChildren(
+    el("h2", {}, "⚠️ Klucz AI nie działa" + (since ? " od " + since : "")),
+    el("p", {}, "Pomocnik AI i Sprawdzian próbny są wyłączone, bo Anthropic odrzuca klucz (najczęściej wygasł)."),
+    el("ol", {},
+      el("li", {}, "Na platform.claude.com otwórz API keys i kliknij Create key (w okienku wybierz „Somewhere else”)."),
+      el("li", {}, "W Supabase, projekt „rezerwacje-test”, otwórz Edge Functions → Secrets."),
+      el("li", {}, "Przy ANTHROPIC_API_KEY wklej nowy klucz i zapisz.")),
+    el("p", { class: "small" }, "Pasek zniknie sam do 15 minut po wklejeniu działającego klucza." + (k.error ? " Błąd: " + k.error : "")),
+  );
+}
+
 function renderRodzic() {
+  renderAiKeyAlert();
   renderCalls();
   const helps = S.tasks.filter((t) => st(t) === "help");
   $("help-panel").hidden = !helps.length;
