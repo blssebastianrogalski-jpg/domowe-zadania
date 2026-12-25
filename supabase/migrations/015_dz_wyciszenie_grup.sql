@@ -28,3 +28,19 @@ begin
 end $$;
 revoke all on function public.dz_set_mute(text, boolean, date) from public, anon;
 grant execute on function public.dz_set_mute(text, boolean, date) to authenticated;
+
+-- dz-reminders czyta wszystko jedną funkcją (poprawka ruchu z 2026-12-19). Rodziny idą teraz całe (to_jsonb),
+-- żeby funkcja widziała kolumny mute_*; reszta bez zmian.
+create or replace function public.dz_reminders_dane_v1(p_only uuid default null, p_call boolean default false) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object(
+    'config',   (select coalesce(jsonb_agg(jsonb_build_object('key', key, 'value', value)), '[]') from dz_config),
+    'families', (select coalesce(jsonb_agg(to_jsonb(f)), '[]') from dz_families f),
+    'tasks',    case when p_only is not null or p_call then '[]'::jsonb else (select coalesce(jsonb_agg(to_jsonb(t)), '[]') from dz_tasks t) end,
+    'devices',  (select coalesce(jsonb_agg(jsonb_build_object('user_id', user_id, 'family_id', family_id, 'member_id', member_id)), '[]') from dz_devices),
+    'members',  (select coalesce(jsonb_agg(to_jsonb(m)), '[]') from dz_members m),
+    'subs',     (select coalesce(jsonb_agg(to_jsonb(s)), '[]') from dz_push_subs s),
+    'alarms',   case when p_call then '[]'::jsonb else (select coalesce(jsonb_agg(to_jsonb(a)), '[]') from dz_alarms a where a.enabled and (p_only is null or a.id = p_only)) end,
+    'links',    (select coalesce(jsonb_agg(jsonb_build_object('member_id', member_id, 'family_id', family_id, 'last_seen_at', last_seen_at)), '[]') from dz_alarm_links where notify)
+  );
+$$;

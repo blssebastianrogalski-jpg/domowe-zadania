@@ -20,6 +20,8 @@
 // Alarms are not put in the inbox, the app rings them itself. While the app keeps talking to the server
 // (last_seen_at within NATIVE_FRESH_MIN), Web Push to that member is skipped, so nothing comes twice; when the
 // phone puts the app to sleep, Web Push comes back as the fallback.
+// 2026-12-19 (egress fix): the six reads of families, tasks, devices, members, subscriptions, alarms and links come
+// in one RPC call (dz_reminders_dane_v1) instead of six HTTP requests a minute. If the RPC fails, the old reads run.
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
 import webpush from "npm:web-push@3.6.7";
 
@@ -60,6 +62,16 @@ function effectiveStatus(t: Task, day: string) {
   return t.status;
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// All data of one run in one call; null when the RPC is missing or fails (then the old separate reads run)
+async function loadAll(only: string | null, callId: string | null) {
+  if (only && !UUID.test(only)) return null;
+  const { data, error } = await supabase.rpc("dz_reminders_dane_v1", { p_only: only, p_call: !!callId });
+  if (error || !data) { console.error("dz_reminders_dane_v1 failed", error?.message); return null; }
+  return data as { families: any[]; tasks: any[]; devices: any[]; members: any[]; subs: any[]; alarms: any[]; links: any[] };
+}
+
 Deno.serve(async (req) => {
   const { data: cfg } = await supabase.from("dz_config").select("key,value");
   const conf: Record<string, string> = Object.fromEntries((cfg ?? []).map((r) => [r.key, r.value]));
@@ -80,16 +92,22 @@ Deno.serve(async (req) => {
     if (typeof b?.call === "string") callId = b.call;
   } catch { /* cron sends {} */ }
 
-  const { data: families } = await supabase.from("dz_families").select("*");
-  const { data: tasks } = only || callId ? { data: [] } : await supabase.from("dz_tasks").select("*");
-  const { data: devices } = await supabase.from("dz_devices").select("user_id,family_id,member_id");
-  const { data: members } = await supabase.from("dz_members").select("*");
-  const { data: subs } = await supabase.from("dz_push_subs").select("*");
-  const { data: alarms } = callId ? { data: [] } : only ? await supabase.from("dz_alarms").select("*").eq("enabled", true).eq("id", only)
-    : await supabase.from("dz_alarms").select("*").eq("enabled", true);
-  // Android app installations that show notifications themselves (migration 011). Before the migration the query
-  // fails: then nobody is native and everything goes by Web Push as before.
-  const { data: links } = await supabase.from("dz_alarm_links").select("member_id,family_id,last_seen_at").eq("notify", true);
+  let families: any[] | null, tasks: any[] | null, devices: any[] | null, members: any[] | null, subs: any[] | null, alarms: any[] | null, links: any[] | null;
+  const all = await loadAll(only, callId);
+  if (all) {
+    ({ families, tasks, devices, members, subs, alarms, links } = all);
+  } else {
+    ({ data: families } = await supabase.from("dz_families").select("*"));
+    ({ data: tasks } = only || callId ? { data: [] } : await supabase.from("dz_tasks").select("*"));
+    ({ data: devices } = await supabase.from("dz_devices").select("user_id,family_id,member_id"));
+    ({ data: members } = await supabase.from("dz_members").select("*"));
+    ({ data: subs } = await supabase.from("dz_push_subs").select("*"));
+    ({ data: alarms } = callId ? { data: [] } : only ? await supabase.from("dz_alarms").select("*").eq("enabled", true).eq("id", only)
+      : await supabase.from("dz_alarms").select("*").eq("enabled", true));
+    // Android app installations that show notifications themselves (migration 011). Before the migration the query
+    // fails: then nobody is native and everything goes by Web Push as before.
+    ({ data: links } = await supabase.from("dz_alarm_links").select("member_id,family_id,last_seen_at").eq("notify", true));
+  }
   const freshFrom = Date.now() - NATIVE_FRESH_MIN * 60_000;
   const nativeOn = new Set((links ?? []).map((l) => l.member_id));
   const nativeFresh = new Set((links ?? []).filter((l) => l.last_seen_at && Date.parse(l.last_seen_at) >= freshFrom).map((l) => l.member_id));
