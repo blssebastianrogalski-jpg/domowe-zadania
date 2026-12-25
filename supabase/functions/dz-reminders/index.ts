@@ -22,6 +22,12 @@
 // phone puts the app to sleep, Web Push comes back as the fallback.
 // 2026-12-19 (egress fix): the six reads of families, tasks, devices, members, subscriptions, alarms and links come
 // in one RPC call (dz_reminders_dane_v1) instead of six HTTP requests a minute. If the RPC fails, the old reads run.
+// 2026-12-25 (migration 016): the Anthropic key check. The AI helper and the test generator need ANTHROPIC_API_KEY (a
+// project secret); when it expired nobody was told. Once a day the minute cron asks Anthropic for its model list
+// (free, uses no tokens). 401/403 marks the key as bad in dz_config: parents get one push at once and one a day while
+// it stays bad, and a red bar in their panel (dz_ai_key_status). While bad it is checked every 15 minutes, so the bar
+// goes away and parents get "works again" soon after a new key is pasted. Network errors and other answers change
+// nothing and are tried again in 15 minutes.
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
 import webpush from "npm:web-push@3.6.7";
 
@@ -52,6 +58,8 @@ const NUDGE_AT = Array.from({ length: 12 }, (_, i) => `${String(15 + Math.floor(
 const REMIND_EVERY = 5, REMIND_FOR = 120, REMIND_LOUD = 3;
 // Android app counts as alive when it called the server within this many minutes (its sync runs every 5 minutes)
 const NATIVE_FRESH_MIN = 30;
+// Anthropic key check: how often while the key works / while it is bad, how often parents are reminded, retry after a doubt
+const AI_CHECK_OK_MIN = 24 * 60, AI_CHECK_BAD_MIN = 15, AI_REMIND_MIN = 24 * 60, AI_RETRY_MIN = 15;
 const nextDay = (day: string) => { const d = new Date(day + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0, 10); };
 
 // Repeating task limited to chosen weekdays (0 = Sunday): no reminders on the other days
@@ -70,6 +78,46 @@ async function loadAll(only: string | null, callId: string | null) {
   const { data, error } = await supabase.rpc("dz_reminders_dane_v1", { p_only: only, p_call: !!callId });
   if (error || !data) { console.error("dz_reminders_dane_v1 failed", error?.message); return null; }
   return data as { families: any[]; tasks: any[]; devices: any[]; members: any[]; subs: any[]; alarms: any[]; links: any[] };
+}
+
+async function checkAiKey(conf: Record<string, string>, tellParents: (p: Record<string, unknown>) => Promise<void>) {
+  const was = conf.ai_key_status;
+  const last = conf.ai_key_checked_at ? Date.parse(conf.ai_key_checked_at) : 0;
+  const every = (was === "bad" ? AI_CHECK_BAD_MIN : AI_CHECK_OK_MIN) * 60_000;
+  if (Date.now() - last < every) return;
+  const nowIso = new Date().toISOString();
+  const set = async (rows: Record<string, string>) => {
+    const { error } = await supabase.from("dz_config").upsert(Object.entries(rows).map(([key, value]) => ({ key, value })));
+    if (error) console.error("ai key check: save failed", error.message);
+  };
+  // In doubt: try again in AI_RETRY_MIN minutes, keep the status as it is
+  const retry = () => set({ ai_key_checked_at: new Date(Date.now() - every + AI_RETRY_MIN * 60_000).toISOString() });
+  const key = Deno.env.get("ANTHROPIC_API_KEY");
+  if (!key) { await set({ ai_key_status: "missing", ai_key_checked_at: nowIso }); return; }
+  let code = 0, text = "";
+  try {
+    const r = await fetch("https://api.anthropic.com/v1/models?limit=1", {
+      headers: { "x-api-key": key, "anthropic-version": "2023-06-01" }, signal: AbortSignal.timeout(8000) });
+    code = r.status; text = (await r.text()).slice(0, 500);
+  } catch (e) { console.error("ai key check: network", String(e)); await retry(); return; }
+  if (code === 200) {
+    await set({ ai_key_status: "ok", ai_key_checked_at: nowIso, ai_key_error: "", ai_key_bad_since: "", ai_key_notified_at: "" });
+    if (was === "bad") await tellParents({ title: "✅ Klucz AI znowu działa", body: "Pomocnik AI i Sprawdzian próbny działają.", task: "ai-key", kind: "help" });
+  } else if (code === 401 || code === 403) {
+    let msg = "";
+    try { msg = JSON.parse(text)?.error?.message ?? ""; } catch { /* not JSON */ }
+    const notified = conf.ai_key_notified_at ? Date.parse(conf.ai_key_notified_at) : 0;
+    const tell = was !== "bad" || !notified || Date.now() - notified >= AI_REMIND_MIN * 60_000;
+    await set({ ai_key_status: "bad", ai_key_checked_at: nowIso, ai_key_error: (code + " " + msg).trim(),
+      ai_key_bad_since: was === "bad" && conf.ai_key_bad_since ? conf.ai_key_bad_since : nowIso, ...(tell ? { ai_key_notified_at: nowIso } : {}) });
+    console.error("ai key check: key rejected", code, msg);
+    if (tell) await tellParents({ title: "⚠️ Klucz AI nie działa",
+      body: "Pomocnik AI i Sprawdzian próbny są wyłączone. Wklej nowy klucz ANTHROPIC_API_KEY w Supabase (Edge Functions → Secrets). Szczegóły w panelu rodzica.",
+      task: "ai-key", kind: "help" });
+  } else {
+    console.error("ai key check: unexpected answer", code, text.slice(0, 200));
+    await retry();
+  }
 }
 
 Deno.serve(async (req) => {
@@ -178,6 +226,12 @@ Deno.serve(async (req) => {
       }, 600);
     }
     return new Response(JSON.stringify({ ok: true, sent, failed }), { headers: { "content-type": "application/json" } });
+  }
+  // Anthropic key check (migration 016); only in the plain minute run, never delays an alarm or a call
+  if (!only) {
+    const parentsOf = (familyId: string) => subsFor((d) => d.member_id !== null && memberOf.get(d.member_id!)?.role === "parent", familyId);
+    const tellParents = async (payload: Record<string, unknown>) => { for (const f of families ?? []) await push(parentsOf(f.id), payload, 12 * 3600); };
+    try { await checkAiKey(conf, tellParents); } catch (e) { console.error("ai key check failed", String(e)); }
   }
   const nudgeAt = conf.nudge_times ? conf.nudge_times.split(",").map((x) => x.trim()) : NUDGE_AT;
   const every = Math.max(1, Number(conf.remind_every) || REMIND_EVERY), keepFor = Math.max(0, Number(conf.remind_for) || REMIND_FOR);

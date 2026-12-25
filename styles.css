@@ -232,3 +232,9 @@ input.tgl::after{content:"";position:absolute;top:3px;left:3px;width:22px;height
 input.tgl:checked{background:var(--accent)}
 input.tgl:checked::after{left:23px}
 input.tgl:disabled{opacity:.5}
+
+/* Anthropic key alarm (migration 016) */
+.ai-alert{background:#FDE3E1;color:#8E1B1B;border:2px solid #C62828}
+.ai-alert h2{color:#8E1B1B;margin-top:0}
+@media (prefers-color-scheme:dark){.ai-alert{background:#3A1414;color:#F7B8B3;border-color:#E05A52}.ai-alert h2{color:#F7B8B3}}
+.ai-alert ol{margin:.4em 0 .4em 1.2em;padding:0}
